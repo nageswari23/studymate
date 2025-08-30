@@ -1,0 +1,601 @@
+import streamlit as st
+import PyPDF2
+import io
+import os
+import requests
+import json
+from typing import List, Dict
+
+# Page configuration
+st.set_page_config(
+    page_title="StudyMate - AI-Powered PDF Q&A System",
+    page_icon="📚",
+    layout="wide"
+)
+
+# Custom CSS for styling
+st.markdown("""
+<style>
+    .main-header {
+        font-size: 3rem;
+        color: #1f4e79;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    .sub-header {
+        font-size: 1.5rem;
+        color: #2e75b6;
+        margin-top: 1.5rem;
+        margin-bottom: 1rem;
+    }
+    .info-box {
+        background-color: #d9eaf7;
+        padding: 20px;
+        border-radius: 10px;
+        margin-bottom: 20px;
+    }
+    .success-box {
+        background-color: #e2f0d9;
+        padding: 15px;
+        border-radius: 10px;
+        margin: 10px 0;
+    }
+    .question-box {
+        background-color: #f4f4f4;
+        padding: 15px;
+        border-radius: 10px;
+        margin: 10px 0;
+    }
+    .answer-box {
+        background-color: #fff;
+        border-left: 5px solid #2e75b6;
+        padding: 15px;
+        margin: 15px 0;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .stButton button {
+        background-color: #2e75b6;
+        color: white;
+        font-weight: bold;
+    }
+    .sidebar .sidebar-content {
+        background-color: #f0f5fa;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Initialize session state variables
+if 'uploaded_pdfs' not in st.session_state:
+    st.session_state.uploaded_pdfs = []
+if 'qa_history' not in st.session_state:
+    st.session_state.qa_history = []
+if 'api_configured' not in st.session_state:
+    st.session_state.api_configured = False
+
+# Function to extract text from PDF
+def extract_text_from_pdf(pdf_file) -> str:
+    try:
+        pdf_reader = PyPDF2.PdfReader(io.BytesIO(pdf_file.read()))
+        text = ""
+        for page in pdf_reader.pages:
+            text += page.extract_text() + "\n"
+        return text
+    except Exception as e:
+        st.error(f"Error extracting text from PDF: {str(e)}")
+        return ""
+
+# Function to call IBM Watsonx.ai API
+def call_watsonx_api(question: str, context: str, api_key: str, project_id: str, url: str) -> str:
+    """
+    Call IBM Watsonx.ai API to generate an answer based on the question and context
+    """
+    try:
+        # Prepare the request
+        headers = {
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Prepare the prompt
+        prompt = f"""
+        You are StudyMate, an AI academic assistant. Use the following context from the student's study materials to answer their question.
+        
+        Context from study materials:
+        {context}
+        
+        Question: {question}
+        
+        Answer the question based on the provided context. If the answer cannot be found in the context, say so. Provide a clear, concise, and accurate response.
+        
+        Answer:
+        """
+        
+        # Prepare the payload (this may vary based on the specific model you're using)
+        payload = {
+            "model_id": "ibm/granite-13b-instruct-v2",
+            "input": prompt,
+            "parameters": {
+                "decoding_method": "sample",
+                "max_new_tokens": 500,
+                "min_new_tokens": 1,
+                "temperature": 0.7,
+                "top_k": 50,
+                "top_p": 1
+            },
+            "project_id": project_id
+        }
+        
+        # Make the API request
+        response = requests.post(
+            f"{url}/ml/v1/text/generation",
+            headers=headers,
+            json=payload
+        )
+        
+        if response.status_code == 200:
+            result = response.json()
+            return result.get('results', [{}])[0].get('generated_text', 'No answer generated')
+        else:
+            return f"API Error: {response.status_code} - {response.text}"
+            
+    except Exception as e:
+        return f"Error calling API: {str(e)}"
+
+# Main app interface
+def main():
+    st.markdown('<h1 class="main-header">📚 StudyMate</h1>', unsafe_allow_html=True)
+    st.markdown('<p style="text-align: center; font-size: 1.2rem;">An AI-Powered PDF-Based Q&A System for Students</p>', unsafe_allow_html=True)
+    
+    # Sidebar for API configuration and PDF upload
+    with st.sidebar:
+        st.header("Configuration")
+        
+        # API credentials input
+        st.subheader("IBM Watsonx API Settings")
+        api_key = st.text_input("API Key", type="password", help="Your IBM Cloud API key")
+        project_id = st.text_input("Project ID", help="Your Watsonx project ID")
+        url = st.text_input("API URL", value="https://us-south.ml.cloud.ibm.com", help="Watsonx API endpoint URL")
+        
+        if st.button("Save API Configuration"):
+            if api_key and project_id and url:
+                st.session_state.api_configured = True
+                st.success("API configuration saved successfully!")
+            else:
+                st.error("Please provide all required API credentials")
+        
+        st.divider()
+        
+        # PDF upload section
+        st.subheader("Upload Study Materials")
+        uploaded_files = st.file_uploader(
+            "Choose PDF files", 
+            type="pdf", 
+            accept_multiple_files=True,
+            help="Upload one or more PDFs containing your study materials"
+        )
+        
+        if uploaded_files:
+            for uploaded_file in uploaded_files:
+                if uploaded_file not in [pdf['file'] for pdf in st.session_state.uploaded_pdfs]:
+                    # Extract text and store in session state
+                    text = extract_text_from_pdf(uploaded_file)
+                    if text:
+                        st.session_state.uploaded_pdfs.append({
+                            "name": uploaded_file.name,
+                            "content": text,
+                            "file": uploaded_file
+                        })
+                        st.success(f"Processed {uploaded_file.name}")
+    
+    # Main content area
+    col1, col2 = st.columns([1, 2])
+    
+    with col1:
+        st.markdown('<div class="info-box">', unsafe_allow_html=True)
+        st.subheader("How to Use StudyMate")
+        st.markdown("""
+        1. Enter your IBM Watsonx API credentials in the sidebar
+        2. Upload one or more PDF study materials
+        3. Ask questions about your materials in the chat interface
+        4. Receive AI-generated answers based on your documents
+        """)
+        st.markdown('</div>', unsafe_allow_html=True)
+        
+        # Display uploaded PDFs
+        if st.session_state.uploaded_pdfs:
+            st.markdown('<div class="sub-header">Your Study Materials</div>', unsafe_allow_html=True)
+            for pdf in st.session_state.uploaded_pdfs:
+                st.markdown(f'<div class="success-box">📄 {pdf["name"]}</div>', unsafe_allow_html=True)
+        else:
+            st.info("Upload PDFs using the sidebar to get started")
+    
+    with col2:
+        # Q&A interface
+        st.markdown('<div class="sub-header">Ask Questions About Your Study Materials</div>', unsafe_allow_html=True)
+        
+        # Question input
+        question = st.text_input("Enter your question:", placeholder="e.g., What are the main concepts in chapter 3?")
+        
+        if st.button("Get Answer") and question:
+            if not st.session_state.uploaded_pdfs:
+                st.warning("Please upload at least one PDF first.")
+            elif not st.session_state.api_configured:
+                st.warning("Please configure your API credentials first.")
+            else:
+                with st.spinner("Analyzing your documents and generating answer..."):
+                    # Combine all PDF texts as context (in a real app, you'd use semantic search here)
+                    all_context = "\n\n".join([pdf["content"] for pdf in st.session_state.uploaded_pdfs])
+                    
+                    # For demo purposes, limit context length to avoid API issues
+                    if len(all_context) > 4000:
+                        all_context = all_context[:4000] + "... [content truncated for demo]"
+                    
+                    # Generate answer using the API
+                    answer = call_watsonx_api(question, all_context, api_key, project_id, url)
+                    
+                    # Add to QA history
+                    st.session_state.qa_history.append({
+                        "question": question,
+                        "answer": answer
+                    })
+        
+        # Display QA history
+        if st.session_state.qa_history:
+            st.markdown('<div class="sub-header">Question History</div>', unsafe_allow_html=True)
+            for i, qa in enumerate(reversed(st.session_state.qa_history)):
+                st.markdown(f'<div class="question-box"><strong>Q:</strong> {qa["question"]}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="answer-box"><strong>A:</strong> {qa["answer"]}</div>', unsafe_allow_html=True)
+
+if _name_ == "main":
+ main()
+
+# studymate_backend.py
+# Backend for StudyMate: PDF Q&A over local documents with FAISS + LLM.
+# Dependencies:
+#   pip install pymupdf faiss-cpu sentence-transformers transformers torch numpy requests python-dotenv
+
+import os
+import io
+import json
+import time
+import uuid
+import fitz  # PyMuPDF
+import faiss
+import numpy as np
+from dataclasses import dataclass, field
+from typing import List, Tuple, Iterable, Optional, Dict
+
+from sentence_transformers import SentenceTransformer
+
+# -------- Optional providers (loaded lazily) ----------
+# transformers (local)
+try:
+    from transformers import pipeline
+except Exception:
+    pipeline = None
+
+# watsonx.ai
+try:
+    from ibm_watsonx_ai.foundation_models import Model as WatsonxModel
+    from ibm_watsonx_ai.metanames import GenTextParamsMetaNames as WatsonxParams
+    from ibm_watsonx_ai.foundation_models.utils.enums import ModelTypes as WatsonxTypes
+except Exception:
+    WatsonxModel = None
+    WatsonxParams = None
+    WatsonxTypes = None
+
+# HTTP for OpenAI-compatible endpoints
+try:
+    import requests
+except Exception:
+    requests = None
+
+
+# ------------------------ Utilities ------------------------
+
+def _batched(iterable: Iterable, n: int) -> Iterable[List]:
+    batch = []
+    for x in iterable:
+        batch.append(x)
+        if len(batch) == n:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def _default_embedder() -> SentenceTransformer:
+    # Tiny, fast model. Replace with a stronger one if you like.
+    return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+
+
+# ------------------------ Core backend ------------------------
+
+@dataclass
+class StudyMateBackend:
+    embedder: SentenceTransformer = field(default_factory=_default_embedder)
+    index: Optional[faiss.IndexFlatL2] = None
+    dim: Optional[int] = None
+    chunks: List[str] = field(default_factory=list)
+    chunk_sources: List[Tuple[str, int]] = field(default_factory=list)  # (filename, page_no)
+    embeddings: Optional[np.ndarray] = None
+    id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
+
+    # LLM config
+    llm_provider: str = "transformers"   # "transformers" | "watsonx" | "openai_compat"
+    # transformers
+    hf_task: str = "text2text-generation"  # for smaller models like flan-t5
+    hf_model: str = "google/flan-t5-base"  # swap to a bigger model if you have GPU
+    hf_max_new_tokens: int = 256
+    # watsonx
+    watsonx_model: str = "mistralai/mixtral-8x7b-instruct-v0.1"  # catalog name in watsonx
+    watsonx_project_id: Optional[str] = os.getenv("WATSONX_PROJECT_ID")
+    watsonx_api_key: Optional[str] = os.getenv("WATSONX_API_KEY")
+    watsonx_url: str = os.getenv("WATSONX_URL", "https://us-south.ml.cloud.ibm.com")
+    # OpenAI-compatible
+    oai_endpoint: str = os.getenv("OAI_BASE_URL", "https://api.openai.com/v1")
+    oai_model: str = os.getenv("OAI_MODEL", "gpt-3.5-turbo")
+    oai_api_key: Optional[str] = os.getenv("OAI_API_KEY")
+
+    # ---------------- PDF ingestion ----------------
+
+    def add_pdfs(self, files: List[Tuple[str, bytes]]) -> None:
+        """
+        files: list of (filename, file_bytes)
+        Extracts text with per-page granularity, then sub-chunks into token-ish windows with overlap.
+        """
+        texts_with_meta: List[Tuple[str, int, str]] = []  # (filename, page_no, text)
+        for fname, data in files:
+            with fitz.open(stream=io.BytesIO(data), filetype="pdf") as doc:
+                for page_no, page in enumerate(doc, start=1):
+                    txt = page.get_text("text") or ""
+                    if txt.strip():
+                        texts_with_meta.append((fname, page_no, txt))
+
+        # sub-chunk pages for better retrieval
+        new_chunks, new_sources = self._chunk_pages(texts_with_meta)
+        self.chunks.extend(new_chunks)
+        self.chunk_sources.extend(new_sources)
+
+    def _chunk_pages(
+        self,
+        pages: List[Tuple[str, int, str]],
+        chunk_size: int = 180,     # approx words per chunk
+        overlap: int = 40
+    ) -> Tuple[List[str], List[Tuple[str, int]]]:
+        chunks: List[str] = []
+        sources: List[Tuple[str, int]] = []
+        for fname, pno, text in pages:
+            words = text.split()
+            start = 0
+            while start < len(words):
+                end = min(start + chunk_size, len(words))
+                chunk = " ".join(words[start:end])
+                if chunk.strip():
+                    chunks.append(chunk)
+                    sources.append((fname, pno))
+                if end == len(words):
+                    break
+                start = end - overlap  # overlap
+                if start < 0:
+                    start = 0
+        return chunks, sources
+
+    # ---------------- Indexing ----------------
+
+    def build_index(self, batch_size: int = 64) -> None:
+        if not self.chunks:
+            raise ValueError("No chunks to index. Call add_pdfs() first.")
+        embs = []
+        for batch in _batched(self.chunks, batch_size):
+            embs.append(self.embedder.encode(batch, convert_to_numpy=True, normalize_embeddings=True))
+        self.embeddings = np.vstack(embs).astype("float32")
+        self.dim = self.embeddings.shape[1]
+        self.index = faiss.IndexFlatIP(self.dim)  # cosine via normalized vectors -> use Inner Product
+        self.index.add(self.embeddings)
+
+    # ---------------- Retrieval ----------------
+
+    def retrieve(self, query: str, top_k: int = 5) -> List[Dict]:
+        if self.index is None:
+            raise ValueError("Index not built. Call build_index().")
+        q = self.embedder.encode([query], convert_to_numpy=True, normalize_embeddings=True).astype("float32")
+        sims, idxs = self.index.search(q, top_k)
+        results = []
+        for score, idx in zip(sims[0], idxs[0]):
+            if idx == -1:
+                continue
+            chunk = self.chunks[idx]
+            src = self.chunk_sources[idx]
+            results.append({
+                "score": float(score),
+                "chunk": chunk,
+                "source_file": src[0],
+                "source_page": int(src[1]),
+                "chunk_id": int(idx)
+            })
+        return results
+
+    # ---------------- Answer Generation ----------------
+
+    def answer(self, question: str, top_k: int = 5, max_context_chars: int = 3500) -> Dict:
+        ctx_items = self.retrieve(question, top_k=top_k)
+        context = self._compose_context(ctx_items, max_chars=max_context_chars)
+
+        prompt = self._build_prompt(question, context)
+
+        if self.llm_provider == "transformers":
+            answer_text = self._llm_transformers(prompt)
+        elif self.llm_provider == "watsonx":
+            answer_text = self._llm_watsonx(prompt)
+        elif self.llm_provider == "openai_compat":
+            answer_text = self._llm_openai_compat(prompt)
+        else:
+            raise ValueError(f"Unknown llm_provider: {self.llm_provider}")
+
+        return {
+            "question": question,
+            "answer": answer_text,
+            "contexts": ctx_items
+        }
+
+    @staticmethod
+    def _build_prompt(question: str, context: str) -> str:
+        return (
+            "You are an academic assistant. Use only the provided context to answer.\n"
+            "If the answer is not in the context, say you don't know.\n\n"
+            f"Context:\n{context}\n\n"
+            f"Question: {question}\n"
+            "Answer:"
+        )
+
+    @staticmethod
+    def _compose_context(ctx_items: List[Dict], max_chars: int = 3500) -> str:
+        buf = []
+        total = 0
+        for item in ctx_items:
+            chunk = f"[{item['source_file']} p.{item['source_page']}] {item['chunk']}"
+            if total + len(chunk) + 1 > max_chars:
+                break
+            buf.append(chunk)
+            total += len(chunk) + 1
+        return "\n---\n".join(buf)
+
+    # ----------- LLM providers -----------
+
+    def _llm_transformers(self, prompt: str) -> str:
+        if pipeline is None:
+            raise RuntimeError("transformers not installed. pip install transformers torch")
+        # Use a small model by default (flan-t5-base) that runs CPU-only for demo.
+        if self.hf_task == "text2text-generation":
+            gen = pipeline(self.hf_task, model=self.hf_model)
+            out = gen(prompt, max_new_tokens=self.hf_max_new_tokens)
+            return out[0]["generated_text"]
+        else:
+            # text-generation
+            gen = pipeline("text-generation", model=self.hf_model)
+            out = gen(prompt, max_new_tokens=self.hf_max_new_tokens, do_sample=False)
+            return out[0]["generated_text"]
+
+    def _llm_watsonx(self, prompt: str) -> str:
+        if WatsonxModel is None:
+            raise RuntimeError("ibm-watsonx-ai not installed. pip install ibm-watsonx-ai")
+        if not (self.watsonx_api_key and self.watsonx_project_id):
+            raise RuntimeError("Set WATSONX_API_KEY and WATSONX_PROJECT_ID environment variables.")
+        params = {
+            WatsonxParams.MAX_NEW_TOKENS: 512,
+            WatsonxParams.TEMPERATURE: 0.1,
+            WatsonxParams.TOP_P: 1.0
+        }
+        model = WatsonxModel(
+            model_id=self.watsonx_model,
+            params=params,
+            credentials={"apikey": self.watsonx_api_key, "url": self.watsonx_url},
+            project_id=self.watsonx_project_id
+        )
+        resp = model.generate_text(prompt=prompt)
+        # watsonx returns a dict with 'results'
+        if isinstance(resp, dict) and "results" in resp and resp["results"]:
+            return resp["results"][0].get("generated_text", "").strip()
+        return str(resp)
+
+    def _llm_openai_compat(self, prompt: str) -> str:
+        if requests is None:
+            raise RuntimeError("requests not installed. pip install requests")
+        if not self.oai_api_key:
+            raise RuntimeError("Set OAI_API_KEY (and optionally OAI_BASE_URL, OAI_MODEL).")
+        # Chat Completions format
+        url = f"{self.oai_endpoint.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.oai_api_key}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": self.oai_model,
+            "messages": [
+                {"role": "system", "content": "You are a helpful academic assistant."},
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0.1,
+            "max_tokens": 512
+        }
+        r = requests.post(url, headers=headers, data=json.dumps(payload), timeout=60)
+        r.raise_for_status()
+        data = r.json()
+        return data["choices"][0]["message"]["content"].strip()
+
+    # ---------------- Persistence (optional) ----------------
+
+    def save(self, path: str) -> None:
+        """
+        Saves FAISS index + chunks/metadata to a directory.
+        """
+        os.makedirs(path, exist_ok=True)
+        # embeddings index
+        if self.index is None:
+            raise ValueError("Index not built.")
+        faiss.write_index(self.index, os.path.join(path, "index.faiss"))
+        # meta
+        meta = {
+            "id": self.id,
+            "dim": self.dim,
+            "chunks": self.chunks,
+            "chunk_sources": self.chunk_sources,
+        }
+        with open(os.path.join(path, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+
+    @classmethod
+    def load(cls, path: str, **kwargs) -> "StudyMateBackend":
+        with open(os.path.join(path, "meta.json"), "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        backend = cls(**kwargs)
+        backend.id = meta["id"]
+        backend.dim = meta["dim"]
+        backend.chunks = meta["chunks"]
+        backend.chunk_sources = [tuple(x) for x in meta["chunk_sources"]]
+        backend.index = faiss.read_index(os.path.join(path, "index.faiss"))
+        return backend
+
+
+# ------------------------ Example usage ------------------------
+# Run this file directly to test on local PDFs.
+
+if _name_ == "main":
+    import argparse
+    parser = argparse.ArgumentParser(description="StudyMate Backend")
+    parser.add_argument("--pdf", nargs="+", required=True, help="Paths to one or more PDF files.")
+    parser.add_argument("--provider", default="transformers",
+                        choices=["transformers", "watsonx", "openai_compat"])
+    parser.add_argument("--question", required=True, help="Your question.")
+    parser.add_argument("--save_dir", default=None, help="Optional: save built index here.")
+    args = parser.parse_args()
+
+    # Load PDFs
+    files = []
+    for p in args.pdf:
+        with open(p, "rb") as f:
+            files.append((os.path.basename(p), f.read()))
+
+    backend = StudyMateBackend(llm_provider=args.provider)
+    print(f"[+] Ingesting {len(files)} PDF(s)...")
+    backend.add_pdfs(files)
+
+    print("[+] Building FAISS index...")
+    t0 = time.time()
+    backend.build_index()
+    print(f"[+] Index built in {time.time()-t0:.2f}s. Chunks: {len(backend.chunks)}")
+
+    # Ask
+    print(f"[?] Q: {args.question}")
+    result = backend.answer(args.question, top_k=5)
+
+    print("\n=== ANSWER ===")
+    print(result["answer"])
+    print("\n=== SOURCES ===")
+    for r in result["contexts"]:
+        print(f"- {r['source_file']} (p.{r['source_page']})  score={r['score']:.3f}")
+
+    if args.save_dir:
+        backend.save(args.save_dir)
+        print(f"\n[+] Saved index to: {args.save_dir}")
